@@ -1,16 +1,20 @@
 package com.lauriewired.ghidramcp.core;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Supplier;
 
 import com.lauriewired.ghidramcp.core.Model.*;
 
+import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.app.cmd.function.ApplyFunctionSignatureCmd;
+import ghidra.app.cmd.function.CreateFunctionCmd;
 import ghidra.app.cmd.function.FunctionRenameOption;
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileResults;
@@ -18,11 +22,15 @@ import ghidra.app.services.DataTypeQueryService;
 import ghidra.app.util.parser.FunctionSignatureParser;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
+import ghidra.program.model.data.CategoryPath;
 import ghidra.program.model.data.DataType;
+import ghidra.program.model.data.DataTypeComponent;
 import ghidra.program.model.data.DataTypeConflictHandler;
 import ghidra.program.model.data.DataTypeManager;
 import ghidra.program.model.data.FunctionDefinitionDataType;
 import ghidra.program.model.data.PointerDataType;
+import ghidra.program.model.data.Structure;
+import ghidra.program.model.data.StructureDataType;
 import ghidra.program.model.lang.Language;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.mem.Memory;
@@ -464,6 +472,91 @@ public class GhidraAnalysisService {
 	// ------------------------------------------------------------------------------------------
 	// Modifications
 	// ------------------------------------------------------------------------------------------
+
+	public FunctionInfo createFunction(Program program, String address, String name,
+			TaskMonitor monitor) {
+		Address addr = parseAddress(program, address);
+		if (name != null && name.isBlank()) {
+			throw McpException.invalidParameter("name must not be blank");
+		}
+		return write(program, "Create function", () -> {
+			Function existing = program.getFunctionManager().getFunctionContaining(addr);
+			if (existing != null) {
+				throw McpException.conflict("Address " + addr + " belongs to function " +
+					existing.getName(true));
+			}
+			if (program.getListing().getInstructionAt(addr) == null) {
+				DisassembleCommand disassemble = new DisassembleCommand(addr, null, true);
+				if (!disassemble.applyTo(program, monitor) ||
+					program.getListing().getInstructionAt(addr) == null) {
+					throw McpException.failed("Could not disassemble " + addr + ": " +
+						disassemble.getStatusMsg());
+				}
+			}
+			CreateFunctionCmd cmd = name == null ? new CreateFunctionCmd(addr)
+					: new CreateFunctionCmd(name, addr, null, SourceType.USER_DEFINED);
+			if (!cmd.applyTo(program, monitor) || cmd.getFunction() == null) {
+				throw McpException.failed("Could not create function at " + addr + ": " +
+					cmd.getStatusMsg());
+			}
+			return info(cmd.getFunction());
+		});
+	}
+
+	public StructureCreated createStructure(Program program, String name, String category,
+			StructureFieldInput[] fields) {
+		requireNonEmpty(name, "name");
+		if (name.isBlank()) {
+			throw McpException.invalidParameter("name must not be blank");
+		}
+		if (fields == null) {
+			throw McpException.invalidParameter("fields must be a JSON array");
+		}
+		CategoryPath path;
+		try {
+			path = new CategoryPath(category);
+		}
+		catch (IllegalArgumentException e) {
+			throw McpException.invalidParameter("Invalid category: " + e.getMessage());
+		}
+		return write(program, "Create structure", () -> {
+			DataTypeManager dtm = program.getDataTypeManager();
+			if (dtm.getDataType(path, name) != null) {
+				throw McpException.conflict("Data type already exists: " + path + "/" + name);
+			}
+			try {
+				StructureDataType structure = new StructureDataType(path, name, 0, dtm);
+				Set<String> names = new HashSet<>();
+				for (StructureFieldInput field : fields) {
+					if (field == null || field.name() == null || field.name().isBlank() ||
+						field.type() == null || field.type().isBlank()) {
+						throw McpException.invalidParameter("Each field requires a name and type");
+					}
+					if (!names.add(field.name())) {
+						throw McpException.invalidParameter("Duplicate field name: " + field.name());
+					}
+					DataType type = resolveDataType(program, field.type());
+					if (type.getLength() <= 0) {
+						throw McpException.invalidParameter("Field type must have a fixed size: " + field.type());
+					}
+					structure.add(type, type.getLength(), field.name(), null);
+				}
+				Structure created = (Structure) dtm.addDataType(structure,
+					DataTypeConflictHandler.DEFAULT_HANDLER);
+				List<StructureField> resultFields = new ArrayList<>();
+				for (DataTypeComponent component : created.getDefinedComponents()) {
+					resultFields.add(new StructureField(component.getFieldName(),
+						component.getDataType().getDisplayName(), component.getOffset(),
+						component.getLength()));
+				}
+				return new StructureCreated(created.getName(), created.getCategoryPath().toString(),
+					created.getLength(), resultFields);
+			}
+			catch (IllegalArgumentException e) {
+				throw McpException.invalidParameter("Invalid structure: " + e.getMessage());
+			}
+		});
+	}
 
 	public Renamed renameFunctionByName(Program program, String oldName, String newName) {
 		return renameFunction(program, functionByName(program, oldName), newName);

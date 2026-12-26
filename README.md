@@ -18,8 +18,15 @@ https://github.com/user-attachments/assets/36080514-f227-44bd-af84-78e29ee1d7f9
 MCP Server + Ghidra Plugin
 
 - Decompile and analyze binaries in Ghidra
+- Create functions at specified addresses and define structure data types
 - Automatically rename methods and data
 - List methods, classes, imports, and exports
+
+`decompile_function_by_address` decompiles an existing function at or containing the address.
+If no function is defined there, use `create_function` first; it disassembles as needed and
+modifies the program. `create_structure` accepts ordered `name`/`type` fields, lays them out
+sequentially without automatic padding, and saves the structure in the requested data type
+category (the root category by default). Duplicate names are rejected rather than overwritten.
 
 # Installation
 
@@ -32,11 +39,13 @@ First, download the latest [release](https://github.com/LaurieWired/GhidraMCP/re
 
 1. Run Ghidra
 2. Select `File` -> `Install Extensions`
-3. Click the `+` button
-4. Select the `ghidra_12.2_PUBLIC_<date>_GhidraMCP.zip` from the downloaded release
+3. If an older GhidraMCP extension is installed, uninstall it and restart Ghidra before installing the new version.
+4. Click the `+` button and select the `ghidra_12.2_PUBLIC_<date>_GhidraMCP.zip` built for your Ghidra version.
 5. Restart Ghidra
 6. Make sure the GhidraMCPPlugin is enabled in `File` -> `Configure` -> `Developer`
 7. *Optional*: Configure the port in Ghidra with `Edit` -> `Tool Options` -> `GhidraMCP HTTP Server`
+
+The extension name includes the GhidraMCP release version; Ghidra's Version column indicates the compatible Ghidra version.
 
 Video Installation Guide:
 

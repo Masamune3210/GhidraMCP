@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -142,7 +143,8 @@ def create_server(
 
     @mcp.tool()
     def decompile_function_by_address(address: str) -> Result:
-        """Decompile the function at or containing an address and return C pseudocode."""
+        """Decompile the function at or containing an address and return C pseudocode.
+        If no function exists, use create_function first."""
         return get("decompile_function", address=address)
 
     @mcp.tool()
@@ -195,6 +197,19 @@ def create_server(
         return get("read_memory", address=address, length=length)
 
     # ---- Modifications ---------------------------------------------------------------------
+
+    @mcp.tool()
+    def create_function(address: str, name: str | None = None) -> Result:
+        """Disassemble if necessary and create a function at an address. Fails if the address
+        belongs to an existing function. Omit name to use Ghidra's default."""
+        return post("create_function", address=address, name=name)
+
+    @mcp.tool()
+    def create_structure(name: str, fields: list[dict[str, str]], category: str = "/") -> Result:
+        """Create a structure in a data type category. Fields are ordered objects with 'name'
+        and 'type' keys, e.g. [{"name": "count", "type": "int"}]. Types must have fixed size.
+        Fields are laid out sequentially without automatic padding."""
+        return post("create_structure", name=name, fields=json.dumps(fields), category=category)
 
     @mcp.tool()
     def rename_function_by_address(function_address: str, new_name: str) -> Result:

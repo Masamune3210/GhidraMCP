@@ -31,7 +31,7 @@ import ghidra.util.task.TaskMonitor;
  */
 public final class BackendHttpServer {
 
-	public static final String VERSION = "2.0.0";
+	public static final String VERSION = "2.0.2";
 
 	private static final Set<String> ALLOWED_HOSTS = Set.of("127.0.0.1", "localhost", "[::1]");
 
@@ -113,6 +113,8 @@ public final class BackendHttpServer {
 		get("/function_calls", (q, p) -> service.getFunctionCalls(p, q.required("address"), q.optional("direction"), q.offset(), q.limit(100)));
 		get("/read_memory", (q, p) -> service.readMemory(p, q.required("address"), q.intParam("length", 64)));
 
+		post("/create_function", (q, p) -> service.createFunction(p, q.required("address"), q.optional("name"), monitor));
+		post("/create_structure", (q, p) -> service.createStructure(p, q.required("name"), q.required("category"), Json.structureFields(q.required("fields"))));
 		post("/rename_function", (q, p) -> service.renameFunctionByName(p, q.required("old_name"), q.required("new_name")));
 		post("/rename_function_by_address", (q, p) -> service.renameFunctionByAddress(p, q.required("function_address"), q.required("new_name")));
 		post("/rename_data", (q, p) -> service.renameData(p, q.required("address"), q.required("new_name")));

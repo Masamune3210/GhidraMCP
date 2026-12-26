@@ -47,6 +47,7 @@ def headless(request):
     )
     session.start()
     session.load()
+    backend.test_program = session._program
     try:
         yield request.param, backend, create_server(backend, capabilities=set())
     finally:
@@ -188,6 +189,61 @@ def test_unknown_type_is_rejected(headless):
             "function_address": fns["checksum"], "variable_name": "param_2", "new_type": "NoSuchType_t"}))
 
 
+def test_create_structure_and_use_type(headless):
+    _, _, mcp = headless
+    fields = [{"name": "tag", "type": "char"}, {"name": "count", "type": "int"}]
+    result = call(mcp, "create_structure", name="McpTestItem", category="/mcp_tests", fields=fields)
+    assert result["name"] == "McpTestItem" and result["category"] == "/mcp_tests"
+    assert result["length"] == 5
+    assert [(field["name"], field["offset"], field["length"]) for field in result["fields"]] == [
+        ("tag", 0, 1), ("count", 1, 4)]
+    fns = functions(mcp)
+    code = call(mcp, "decompile_function", name="checksum")["code"]
+    variable = "buf" if "buf" in code else "param_1"
+    typed = call(mcp, "set_local_variable_type", function_address=fns["checksum"],
+                 variable_name=variable, new_type="McpTestItem *")
+    assert "McpTestItem" in typed["new_type"]
+    with pytest.raises(ToolError, match="NAME_CONFLICT"):
+        call(mcp, "create_structure", name="McpTestItem", category="/mcp_tests", fields=fields)
+    with pytest.raises(ToolError, match="INVALID_PARAMETER"):
+        call(mcp, "create_structure", name="McpBadItem", fields=fields + fields)
+    with pytest.raises(ToolError, match="NOT_FOUND"):
+        call(mcp, "create_structure", name="McpBadItem",
+             fields=[{"name": "x", "type": "NoSuchType_t"}])
+    with pytest.raises(ToolError, match="INVALID_PARAMETER"):
+        call(mcp, "create_structure", name="McpBadItem", fields=[{"name": "x"}])
+    assert call(mcp, "create_structure", name="McpBadItem", fields=fields)["length"] == 5
+
+
+def test_create_function_then_decompile(headless):
+    _, backend, mcp = headless
+    address = functions(mcp)["add_numbers"]
+    program = backend.test_program
+    addr = program.getAddressFactory().getAddress(address)
+    function = program.getFunctionManager().getFunctionAt(addr)
+    assert function.getBody().getNumAddressRanges() == 1
+    assert function.getBody().getMinAddress() == addr
+    end = function.getBody().getMaxAddress()
+    tx = program.startTransaction("Prepare undefined function test")
+    try:
+        assert program.getFunctionManager().removeFunction(addr)
+        program.getListing().clearCodeUnits(addr, end, False)
+    finally:
+        program.endTransaction(tx, True)
+    with pytest.raises(ToolError, match="FUNCTION_NOT_FOUND"):
+        call(mcp, "decompile_function_by_address", address=address)
+    created = call(mcp, "create_function", address=address, name="add_numbers")
+    assert created["name"] == "add_numbers" and created["address"] == address
+    decompiled = call(mcp, "decompile_function_by_address", address=address)
+    assert decompiled["function"]["address"] == address and decompiled["code"]
+    with pytest.raises(ToolError, match="NAME_CONFLICT"):
+        call(mcp, "create_function", address=address)
+    with pytest.raises(ToolError, match="BAD_ADDRESS"):
+        call(mcp, "create_function", address="not-an-address")
+    with pytest.raises(ToolError):
+        call(mcp, "create_function", address="0x0")
+
+
 def test_backend_rejects_browser_and_rebinding_requests(headless):
     _, backend, _ = headless
     url = backend.base_url + "health"
@@ -198,6 +254,10 @@ def test_backend_rejects_browser_and_rebinding_requests(headless):
         assert s.get(url, headers={"Host": "evil.example"}).status_code == 403
         assert s.get(backend.base_url + "rename_data").status_code == 405
         assert s.get(backend.base_url + "nope").json()["error"]["code"] == "UNKNOWN_ENDPOINT"
+        invalid = s.post(backend.base_url + "create_structure",
+                         data={"name": "Bad", "category": "/", "fields": "["})
+        assert invalid.status_code == 400
+        assert invalid.json()["error"]["code"] == "INVALID_PARAMETER"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="stdio subprocess test uses POSIX paths")

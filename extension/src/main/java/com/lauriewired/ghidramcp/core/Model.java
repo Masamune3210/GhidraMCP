@@ -42,6 +42,16 @@ public final class Model {
 	public record Decompilation(FunctionRef function, String code, boolean truncated) {
 	}
 
+	public record StructureFieldInput(String name, String type) {
+	}
+
+	public record StructureField(String name, String type, int offset, int length) {
+	}
+
+	public record StructureCreated(String name, String category, int length,
+			List<StructureField> fields) {
+	}
+
 	public record InstructionLine(String address, String bytes, String instruction,
 			String comment) {
 	}

@@ -1,11 +1,23 @@
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
+from ghidra_mcp import __version__
 from ghidra_mcp.backend import GhidraBackend
 from ghidra_mcp.server import GUI_ONLY_TOOLS, create_server
+
+
+def test_extension_version_matches_package():
+    root = Path(__file__).resolve().parent.parent
+    properties = (root / "extension" / "extension.properties").read_text().splitlines()
+    assert f"name=@extname@ {__version__}" in properties
+    assert "version=@extversion@" in properties
+    backend = (root / "extension" / "src" / "main" / "java" / "com" / "lauriewired"
+               / "ghidramcp" / "http" / "BackendHttpServer.java").read_text()
+    assert f'public static final String VERSION = "{__version__}";' in backend
 
 
 def tool_names(mcp) -> set[str]:
@@ -58,3 +70,29 @@ def test_rename_variable_requires_function_identity():
     mcp = create_server(GhidraBackend("http://127.0.0.1:1/"))
     with pytest.raises(ToolError, match="MISSING_PARAMETER"):
         asyncio.run(mcp.call_tool("rename_variable", {"old_name": "a", "new_name": "b"}))
+
+
+def test_creation_tools_forward_requests_and_results(fake_backend):
+    function = {"name": "entry", "address": "00401000"}
+    structure = {"name": "Item", "category": "/types", "length": 4, "fields": []}
+    fake_backend.ok("/create_function", function)
+    fake_backend.ok("/create_structure", structure)
+    mcp = create_server(GhidraBackend(fake_backend.url), capabilities=set())
+    assert {"create_function", "create_structure", "decompile_function_by_address"} <= tool_names(mcp)
+    assert call(mcp, "create_function", address="00401000", name="entry") == function
+    assert fake_backend.requests[-1] == ("POST", "/create_function", {"address": "00401000", "name": "entry"})
+    fields = [{"name": "value", "type": "int"}]
+    assert call(mcp, "create_structure", name="Item", category="/types", fields=fields) == structure
+    method, path, params = fake_backend.requests[-1]
+    assert (method, path) == ("POST", "/create_structure")
+    assert params["name"] == "Item" and params["category"] == "/types"
+    assert json.loads(params["fields"]) == fields
+    call(mcp, "create_function", address="00401000")
+    assert fake_backend.requests[-1][2] == {"address": "00401000"}
+
+
+def test_creation_backend_errors_are_tool_errors(fake_backend):
+    fake_backend.fail("/create_structure", 409, "NAME_CONFLICT", "already exists")
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    with pytest.raises(ToolError, match="NAME_CONFLICT"):
+        asyncio.run(mcp.call_tool("create_structure", {"name": "Item", "fields": []}))
