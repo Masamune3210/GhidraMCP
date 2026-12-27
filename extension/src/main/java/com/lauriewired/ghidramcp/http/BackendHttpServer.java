@@ -6,6 +6,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -31,7 +32,7 @@ import ghidra.util.task.TaskMonitor;
  */
 public final class BackendHttpServer {
 
-	public static final String VERSION = "2.0.2";
+	public static final String VERSION = "2.0.3";
 
 	private static final Set<String> ALLOWED_HOSTS = Set.of("127.0.0.1", "localhost", "[::1]");
 
@@ -89,6 +90,7 @@ public final class BackendHttpServer {
 		TaskMonitor monitor = TaskMonitor.DUMMY;
 
 		routes.put("/health", new Route("GET", false, (q, p) -> health(p)));
+		routes.put("/programs", new Route("GET", false, (q, p) -> openPrograms(p)));
 		get("/program_info", (q, p) -> service.getProgramInfo(p));
 
 		get("/functions", (q, p) -> service.listFunctions(p, q.optional("filter"), q.offset(), q.limit(100)));
@@ -137,6 +139,17 @@ public final class BackendHttpServer {
 		return provider.getCurrentAddress();
 	}
 
+	private List<Map<String, Object>> openPrograms(Program current) {
+		return provider.getOpenPrograms().stream().map(program -> {
+			Map<String, Object> info = new LinkedHashMap<>();
+			info.put("name", program.getName());
+			info.put("project_path", program.getDomainFile() != null ?
+				program.getDomainFile().getPathname() : null);
+			info.put("is_current", program == current);
+			return info;
+		}).toList();
+	}
+
 	private Map<String, Object> health(Program program) {
 		Map<String, Object> health = new LinkedHashMap<>();
 		health.put("status", "ok");
@@ -168,6 +181,10 @@ public final class BackendHttpServer {
 			if (path.length() > 1 && path.endsWith("/")) {
 				path = path.substring(0, path.length() - 1);
 			}
+			boolean targeted = path.startsWith("/target/");
+			if (targeted) {
+				path = path.substring("/target".length());
+			}
 			Route route = routes.get(path);
 			if (route == null) {
 				throw new McpException("UNKNOWN_ENDPOINT", 404, "Unknown endpoint: " + path);
@@ -177,7 +194,15 @@ public final class BackendHttpServer {
 					path + " requires " + route.method());
 			}
 			Request request = Request.parse(exchange);
-			Program program = provider.getProgram();
+			String programPath = targeted ? request.required("program") : request.optional("program");
+			if (targeted && !route.needsProgram()) {
+				throw McpException.invalidParameter("This endpoint cannot target a program");
+			}
+			if (programPath != null && (path.equals("/current_address") ||
+					path.equals("/current_function"))) {
+				throw McpException.invalidParameter("GUI location tools only support the current program");
+			}
+			Program program = route.needsProgram() ? provider.getProgram(programPath) : provider.getProgram();
 			if (route.needsProgram() && program == null) {
 				throw McpException.noProgram();
 			}

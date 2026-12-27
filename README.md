@@ -28,6 +28,22 @@ modifies the program. `create_structure` accepts ordered `name`/`type` fields, l
 sequentially without automatic padding, and saves the structure in the requested data type
 category (the root category by default). Duplicate names are rejected rather than overwritten.
 
+## Working with open programs
+
+Ordinary tools operate on the selected Ghidra tab. Use `list_open_programs` to discover every
+program open in the same CodeBrowser tool and its `project_path`. To operate on another tab
+without changing the GUI selection, call `call_tool_for_program` with that exact path, the usual
+tool name, and its arguments, for example:
+
+```json
+{"program": "/folder/app", "tool": "list_functions", "arguments": {"limit": 10}}
+```
+
+This works for analysis and modification tools alike; GUI location tools always refer to the
+selected tab. Closed or unknown paths fail rather than falling back to the selected program.
+Headless mode exposes its one loaded program. Both the Python server and Ghidra extension must be
+updated for explicit targeting.
+
 # Installation
 
 ## Prerequisites

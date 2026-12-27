@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -15,10 +16,11 @@ CAP_GUI_CONTEXT = "gui_context"
 GUI_ONLY_TOOLS = ("get_current_address", "get_current_function")
 
 INSTRUCTIONS = """\
-Tools for reverse engineering the program open in Ghidra. Call get_program_info first to confirm
-which binary you are working on. Addresses are hex strings such as "0x401000". List tools are
-paginated: pass offset/limit and check has_more. Prefer the address-based tools for modifications,
-since function names can be ambiguous.
+Tools for reverse engineering programs open in Ghidra. Ordinary tools use the current tab.
+Call list_open_programs to discover project paths, and call_tool_for_program to run an ordinary
+tool on another open program without changing tabs. Call get_program_info first to confirm the
+target. Addresses are hex strings such as "0x401000". List tools are paginated: pass offset/limit
+and check has_more. Prefer address-based tools for modifications; names can be ambiguous.
 """
 
 Result = dict[str, Any]
@@ -37,8 +39,13 @@ def create_server(
     """
     mcp = FastMCP("ghidra-mcp", instructions=INSTRUCTIONS, host=host, port=port)
     gui_context = capabilities is None or CAP_GUI_CONTEXT in capabilities
+    target_program: ContextVar[str | None] = ContextVar("target_program", default=None)
 
     def call(method: str, endpoint: str, **params: Any) -> Any:
+        program = target_program.get()
+        if program is not None:
+            endpoint = f"target/{endpoint}"
+            params["program"] = program
         try:
             return backend.request(method, endpoint, params)
         except BackendError as e:
@@ -51,6 +58,38 @@ def create_server(
         return call("POST", endpoint, **params)
 
     # ---- Program ---------------------------------------------------------------------------
+
+    @mcp.tool()
+    def list_open_programs() -> list[Result]:
+        """List open programs with their project_path and whether each is the current tab.
+        In headless mode, this lists the single loaded program."""
+        return get("programs")
+
+    @mcp.tool()
+    async def call_tool_for_program(program: str, tool: str, arguments: dict[str, Any]) -> Result:
+        """Run an existing analysis or modification tool on an open program without switching tabs.
+        program is the exact project_path from list_open_programs; tool and arguments are the
+        ordinary MCP tool name and its usual arguments. GUI location tools always use the current
+        tab and cannot be called here. Example: program='/folder/app', tool='list_functions',
+        arguments={'limit': 10}."""
+        if not program:
+            raise ToolError("[INVALID_PARAMETER] program must be a non-empty project path")
+        allowed = {item.name for item in await mcp.list_tools()} - {
+            *GUI_ONLY_TOOLS, "list_open_programs", "call_tool_for_program"
+        }
+        if tool not in allowed:
+            raise ToolError(f"[INVALID_PARAMETER] Cannot target program with tool: {tool}")
+        health = get("health")
+        if "program_target" not in health.get("capabilities", []):
+            raise ToolError("[UNSUPPORTED] The Ghidra extension does not support program targeting; update it first")
+        token = target_program.set(program)
+        try:
+            result = await mcp.call_tool(tool, arguments)
+            if isinstance(result, tuple):
+                return result[1]
+            return json.loads(result[0].text)
+        finally:
+            target_program.reset(token)
 
     @mcp.tool()
     def get_program_info() -> Result:

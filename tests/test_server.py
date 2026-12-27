@@ -1,5 +1,6 @@
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ def tool_names(mcp) -> set[str]:
     return {t.name for t in asyncio.run(mcp.list_tools())}
 
 
-def call(mcp, tool, **args):
+def call(mcp, tool, /, **args):
     result = asyncio.run(mcp.call_tool(tool, args))
     if isinstance(result, tuple):
         return result[1]
@@ -96,3 +97,80 @@ def test_creation_backend_errors_are_tool_errors(fake_backend):
     mcp = create_server(GhidraBackend(fake_backend.url))
     with pytest.raises(ToolError, match="NAME_CONFLICT"):
         asyncio.run(mcp.call_tool("create_structure", {"name": "Item", "fields": []}))
+
+
+def test_program_discovery_and_targeted_reads_and_writes(fake_backend):
+    programs = [{"name": "a", "project_path": "/one/a", "is_current": True},
+                {"name": "a", "project_path": "/two/a", "is_current": False}]
+    fake_backend.ok("/programs", programs)
+    fake_backend.ok("/health", {"capabilities": ["program_target"]})
+    fake_backend.ok("/functions", {"items": [{"name": "main"}]})
+    fake_backend.ok("/target/functions", {"items": [{"name": "main"}]})
+    fake_backend.ok("/target/rename_data", {"new_name": "label"})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+
+    assert call(mcp, "list_open_programs") == {"result": programs}
+    result = call(mcp, "call_tool_for_program", program="/two/a", tool="list_methods", arguments={})
+    assert result == {"result": ["main"]}
+    assert fake_backend.requests[-1] == ("GET", "/target/functions", {"offset": "0", "limit": "100", "program": "/two/a"})
+    result = call(mcp, "call_tool_for_program", program="/one/a", tool="rename_data",
+                  arguments={"address": "0x10", "new_name": "label"})
+    assert result == {"new_name": "label"}
+    assert fake_backend.requests[-1] == ("POST", "/target/rename_data", {"address": "0x10", "new_name": "label", "program": "/one/a"})
+    call(mcp, "list_methods")
+    assert "program" not in fake_backend.requests[-1][2]
+
+
+def test_targeting_rejects_old_backend_without_touching_program(fake_backend):
+    fake_backend.ok("/health", {"capabilities": ["gui_context"]})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    with pytest.raises(ToolError, match="UNSUPPORTED"):
+        call(mcp, "call_tool_for_program", program="/other", tool="rename_data",
+             arguments={"address": "0x10", "new_name": "x"})
+    assert [r[1] for r in fake_backend.requests] == ["/health"]
+
+
+@pytest.mark.parametrize("tool", ["get_current_address", "get_current_function", "list_open_programs",
+                                  "call_tool_for_program", "nonexistent"])
+def test_targeting_rejects_invalid_tools(fake_backend, tool):
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    with pytest.raises(ToolError, match="INVALID_PARAMETER"):
+        call(mcp, "call_tool_for_program", program="/other", tool=tool, arguments={})
+    assert fake_backend.requests == []
+
+
+def test_targeting_failure_does_not_change_default(fake_backend):
+    fake_backend.ok("/health", {"capabilities": ["program_target"]})
+    fake_backend.fail("/target/function", 404, "NOT_FOUND", "Program was closed")
+    fake_backend.ok("/program_info", {"name": "current"})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    with pytest.raises(ToolError, match="NOT_FOUND"):
+        call(mcp, "call_tool_for_program", program="/closed", tool="get_function_by_address",
+             arguments={"address": "0x10"})
+    assert call(mcp, "get_program_info") == {"name": "current"}
+    assert fake_backend.requests[-1] == ("GET", "/program_info", {})
+
+
+def test_target_route_cannot_fall_back_after_backend_replacement(fake_backend):
+    fake_backend.ok("/health", {"capabilities": ["program_target"]})
+    fake_backend.ok("/rename_data", {"new_name": "wrong program"})
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    with pytest.raises(ToolError, match="UNKNOWN_ENDPOINT"):
+        call(mcp, "call_tool_for_program", program="/other", tool="rename_data",
+             arguments={"address": "0x10", "new_name": "x"})
+    assert [r[1] for r in fake_backend.requests] == ["/health", "/target/rename_data"]
+
+
+def test_parallel_targets_are_isolated(fake_backend):
+    fake_backend.ok("/health", {"capabilities": ["program_target"]})
+    fake_backend.routes["/target/program_info"] = (
+        200, lambda params: {"success": True, "data": {"path": params["program"]}}
+    )
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    paths = [f"/program-{i}" for i in range(10)]
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        results = list(executor.map(
+            lambda path: call(mcp, "call_tool_for_program", program=path,
+                              tool="get_program_info", arguments={}), paths
+        ))
+    assert results == [{"path": path} for path in paths]

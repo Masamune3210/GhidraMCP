@@ -1,6 +1,8 @@
 package com.lauriewired.ghidramcp.gui;
 
 import java.lang.reflect.InvocationTargetException;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -37,13 +39,19 @@ public class GuiProgramProvider implements ProgramProvider {
 	}
 
 	@Override
+	public List<Program> getOpenPrograms() {
+		ProgramManager pm = tool.getService(ProgramManager.class);
+		return pm != null ? Arrays.asList(pm.getAllOpenPrograms()) : List.of();
+	}
+
+	@Override
 	public String mode() {
 		return "gui";
 	}
 
 	@Override
 	public Set<String> capabilities() {
-		return Set.of(CAP_GUI_CONTEXT);
+		return Set.of(CAP_GUI_CONTEXT, CAP_PROGRAM_TARGET);
 	}
 
 	@Override

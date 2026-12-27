@@ -15,6 +15,8 @@ import pytest
 import requests
 from mcp.server.fastmcp.exceptions import ToolError
 
+from ghidra_mcp.backend import BackendError
+
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GHIDRA = os.environ.get("GHIDRA_INSTALL_DIR")
@@ -54,7 +56,7 @@ def headless(request):
         session.close()
 
 
-def call(mcp, tool, **args):
+def call(mcp, tool, /, **args):
     result = asyncio.run(mcp.call_tool(tool, args))
     if isinstance(result, tuple):
         return result[1]
@@ -78,6 +80,27 @@ def test_program_info(headless):
     imports = call(mcp, "list_imports")["items"]
     assert {i["namespace"] for i in imports if i["namespace"]} <= set(call(mcp, "list_namespaces")["items"])
     assert info["sha256"]
+
+
+def test_open_program_targeting(headless):
+    kind, backend, mcp = headless
+    programs = call(mcp, "list_open_programs")["result"]
+    assert len(programs) == 1
+    program = programs[0]
+    assert program["name"] == BINARIES[kind] and program["is_current"]
+    path = program["project_path"]
+    assert path
+    info = call(mcp, "call_tool_for_program", program=path, tool="get_program_info", arguments={})
+    assert info == call(mcp, "get_program_info")
+    address = functions(mcp)["add_numbers"]
+    comment = call(mcp, "call_tool_for_program", program=path, tool="set_disassembly_comment",
+                   arguments={"address": address, "comment": "targeted"})
+    assert comment["comment"] == "targeted"
+    call(mcp, "set_disassembly_comment", address=address, comment="")
+    with pytest.raises(ToolError, match="NOT_FOUND"):
+        call(mcp, "call_tool_for_program", program="/not-open", tool="get_program_info", arguments={})
+    with pytest.raises(BackendError, match="INVALID_PARAMETER"):
+        backend.get("current_function", program=path)
 
 
 def test_list_functions_pagination_and_filter(headless):

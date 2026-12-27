@@ -31,7 +31,7 @@ public class HeadlessProgramProvider implements ProgramProvider {
 
 	@Override
 	public Set<String> capabilities() {
-		return Set.of();
+		return Set.of(CAP_PROGRAM_TARGET);
 	}
 
 	@Override
