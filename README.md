@@ -28,6 +28,11 @@ modifies the program. `create_structure` accepts ordered `name`/`type` fields, l
 sequentially without automatic padding, and saves the structure in the requested data type
 category (the root category by default). Duplicate names are rejected rather than overwritten.
 
+`decompile_function_with_mode` tries `arm` or `thumb` decoding for an existing ARM function on
+an isolated snapshot, without modifying the open program. The entire existing function body must
+be disassemblable in that mode; this is not appropriate for mixed-mode functions or bodies containing
+data. It does not create missing functions or change the program's saved instruction mode.
+
 ## Working with open programs
 
 Ordinary tools operate on the selected Ghidra tab. Use `list_open_programs` to discover every
@@ -56,7 +61,7 @@ First, download the latest [release](https://github.com/LaurieWired/GhidraMCP/re
 1. Run Ghidra
 2. Select `File` -> `Install Extensions`
 3. If an older GhidraMCP extension is installed, uninstall it and restart Ghidra before installing the new version.
-4. Click the `+` button and select the `ghidra_12.2_PUBLIC_<date>_GhidraMCP.zip` built for your Ghidra version.
+4. Click the `+` button and select the `ghidra_12.2_PUBLIC_<date>_GhidraMCP_<version>.zip` built for your Ghidra version.
 5. Restart Ghidra
 6. Make sure the GhidraMCPPlugin is enabled in `File` -> `Configure` -> `Developer`
 7. *Optional*: Configure the port in Ghidra with `Edit` -> `Tool Options` -> `GhidraMCP HTTP Server`

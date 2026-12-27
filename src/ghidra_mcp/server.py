@@ -187,6 +187,14 @@ def create_server(
         return get("decompile_function", address=address)
 
     @mcp.tool()
+    def decompile_function_with_mode(address: str, mode: Literal["arm", "thumb"]) -> Result:
+        """Decompile an existing ARM function using ARM or Thumb instruction decoding.
+        Runs on an isolated snapshot; the original program is not changed. The entire existing
+        function body must be decodable in the requested mode. Requires a compatible ARM language.
+        For other open programs use call_tool_for_program."""
+        return get("decompile_with_mode", address=address, mode=mode)
+
+    @mcp.tool()
     def disassemble_function(address: str, offset: int = 0, limit: int = 500) -> Result:
         """Disassemble the instructions in a function's body (address, bytes, instruction,
         end-of-line comment)."""

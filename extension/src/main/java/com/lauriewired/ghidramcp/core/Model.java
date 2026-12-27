@@ -42,6 +42,10 @@ public final class Model {
 	public record Decompilation(FunctionRef function, String code, boolean truncated) {
 	}
 
+	public record AlternateDecompilation(FunctionRef function, String code, boolean truncated,
+			String mode) {
+	}
+
 	public record StructureFieldInput(String name, String type) {
 	}
 

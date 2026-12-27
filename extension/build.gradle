@@ -33,3 +33,8 @@ dependencies {
 }
 
 buildExtension.exclude '.idea/**'
+
+def extensionProperties = new Properties()
+file('extension.properties').withInputStream { extensionProperties.load(it) }
+def extensionRelease = extensionProperties.getProperty('name').replace('@extname@ ', '')
+buildExtension.archiveBaseName = "${buildExtension.archiveBaseName.get()}_${extensionRelease}"

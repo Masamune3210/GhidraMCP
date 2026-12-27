@@ -32,7 +32,7 @@ import ghidra.util.task.TaskMonitor;
  */
 public final class BackendHttpServer {
 
-	public static final String VERSION = "2.0.3";
+	public static final String VERSION = "2.0.4";
 
 	private static final Set<String> ALLOWED_HOSTS = Set.of("127.0.0.1", "localhost", "[::1]");
 
@@ -107,6 +107,7 @@ public final class BackendHttpServer {
 		get("/current_function", (q, p) -> service.getFunctionContaining(p, currentAddress()));
 		get("/decompile", (q, p) -> service.decompileByName(p, q.required("name"), monitor));
 		get("/decompile_function", (q, p) -> service.decompileByAddress(p, q.required("address"), monitor));
+		get("/decompile_with_mode", (q, p) -> service.decompileWithMode(p, q.required("address"), q.required("mode"), monitor));
 		get("/disassemble_function", (q, p) -> service.disassemble(p, q.required("address"), q.offset(), q.limit(500)));
 
 		get("/xrefs_to", (q, p) -> service.getXrefsTo(p, q.required("address"), q.offset(), q.limit(100)));

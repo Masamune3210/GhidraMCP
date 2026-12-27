@@ -1,5 +1,9 @@
 package com.lauriewired.ghidramcp.core;
 
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -12,6 +16,7 @@ import java.util.function.Supplier;
 
 import com.lauriewired.ghidramcp.core.Model.*;
 
+import db.DBHandle;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.app.cmd.function.ApplyFunctionSignatureCmd;
 import ghidra.app.cmd.function.CreateFunctionCmd;
@@ -20,8 +25,12 @@ import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.services.DataTypeQueryService;
 import ghidra.app.util.parser.FunctionSignatureParser;
+import ghidra.framework.data.OpenMode;
+import ghidra.program.database.ProgramDB;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
+import ghidra.program.model.address.AddressRange;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.data.CategoryPath;
 import ghidra.program.model.data.DataType;
 import ghidra.program.model.data.DataTypeComponent;
@@ -32,6 +41,7 @@ import ghidra.program.model.data.PointerDataType;
 import ghidra.program.model.data.Structure;
 import ghidra.program.model.data.StructureDataType;
 import ghidra.program.model.lang.Language;
+import ghidra.program.model.lang.Register;
 import ghidra.program.model.listing.*;
 import ghidra.program.model.mem.Memory;
 import ghidra.program.model.mem.MemoryAccessException;
@@ -244,6 +254,104 @@ public class GhidraAnalysisService {
 
 	public Decompilation decompileByAddress(Program program, String address, TaskMonitor monitor) {
 		return decompile(program, functionAt(program, address), monitor);
+	}
+
+	public AlternateDecompilation decompileWithMode(Program program, String address, String mode,
+			TaskMonitor monitor) {
+		String selected = mode.toLowerCase(Locale.ROOT);
+		if (!selected.equals("arm") && !selected.equals("thumb")) {
+			throw McpException.invalidParameter("mode must be 'arm' or 'thumb'");
+		}
+		Register register = program.getRegister("TMode");
+		if (!program.getLanguage().getProcessor().toString().equalsIgnoreCase("ARM") ||
+				register == null || !register.isProcessorContext()) {
+			throw McpException.unsupported("ARM/Thumb mode is not available for this language");
+		}
+		if (!(program instanceof ProgramDB original)) {
+			throw McpException.unsupported("Alternate mode requires a database-backed program");
+		}
+		Function originalFunction = functionAt(program, address);
+		if (originalFunction.isExternal() || originalFunction.isThunk()) {
+			throw McpException.unsupported("Alternate mode requires a non-thunk function with a body");
+		}
+		String entry = originalFunction.getEntryPoint().toString();
+		Path dir = null;
+		try {
+			dir = Files.createTempDirectory("ghidramcp-mode-");
+			Path file = dir.resolve("snapshot.db");
+			if (!program.lock("Snapshot for alternate decompilation")) {
+				throw McpException.failed("Program is busy; cannot snapshot it for alternate decompilation");
+			}
+			try {
+				original.flushWriteCache();
+				original.getDBHandle().saveAs(file.toFile(), false, monitor);
+			}
+			finally {
+				program.unlock();
+			}
+			Object consumer = new Object();
+			DBHandle handle = new DBHandle(file.toFile());
+			ProgramDB copy;
+			try {
+				copy = new ProgramDB(handle, OpenMode.UPDATE, monitor, consumer);
+			}
+			catch (Exception e) {
+				handle.close();
+				throw e;
+			}
+			try {
+				Function function = functionAt(copy, entry);
+				AddressSet body = new AddressSet(function.getBody());
+				int transaction = copy.startTransaction("Alternate mode disassembly");
+				boolean commit = false;
+				try {
+					for (AddressRange range : body) {
+						copy.getListing().clearCodeUnits(range.getMinAddress(), range.getMaxAddress(), false, monitor);
+						copy.getProgramContext().setValue(copy.getRegister("TMode"), range.getMinAddress(),
+							range.getMaxAddress(), selected.equals("thumb") ? BigInteger.ONE : BigInteger.ZERO);
+					}
+					DisassembleCommand cmd = new DisassembleCommand(function.getEntryPoint(), body, true);
+					cmd.enableCodeAnalysis(false);
+					if (!cmd.applyTo(copy, monitor) || !cmd.getDisassembledAddressSet().hasSameAddresses(body)) {
+						throw McpException.failed("Alternate mode could not disassemble the entire existing function body: " + cmd.getStatusMsg());
+					}
+					BigInteger expected = selected.equals("thumb") ? BigInteger.ONE : BigInteger.ZERO;
+					InstructionIterator instructions = copy.getListing().getInstructions(body, true);
+					while (instructions.hasNext()) {
+						Instruction instruction = instructions.next();
+						if (!expected.equals(instruction.getValue(copy.getRegister("TMode"), false))) {
+							throw McpException.failed("Instruction mode changed within the function at " + instruction.getAddress());
+						}
+					}
+					commit = true;
+				}
+				finally {
+					copy.endTransaction(transaction, commit);
+				}
+				Decompilation result = decompile(copy, function, monitor);
+				return new AlternateDecompilation(result.function(), result.code(), result.truncated(), selected);
+			}
+			finally {
+				copy.release(consumer);
+			}
+		}
+		catch (McpException e) {
+			throw e;
+		}
+		catch (Exception e) {
+			throw McpException.failed("Alternate mode decompilation failed: " + e.getMessage(), e);
+		}
+		finally {
+			if (dir != null) {
+				try {
+					Files.deleteIfExists(dir.resolve("snapshot.db"));
+					Files.delete(dir);
+				}
+				catch (IOException e) {
+					throw McpException.failed("Could not remove alternate decompilation snapshot: " + dir, e);
+				}
+			}
+		}
 	}
 
 	private Decompilation decompile(Program program, Function f, TaskMonitor monitor) {

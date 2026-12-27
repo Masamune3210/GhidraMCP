@@ -121,6 +121,57 @@ def test_decompile_by_name_and_address(headless):
     assert by_addr["function"] == by_name["function"]
 
 
+def test_mode_rejected_for_non_arm_program(headless):
+    _, _, mcp = headless
+    address = functions(mcp)["compute"]
+    with pytest.raises(ToolError, match="UNSUPPORTED"):
+        call(mcp, "decompile_function_with_mode", address=address, mode="thumb")
+
+
+def test_thumb_mode_uses_an_isolated_program(headless):
+    import jpype
+    from ghidra_mcp.backend import GhidraBackend
+    from ghidra_mcp.server import create_server
+
+    J = jpype.JClass
+    monitor = J("ghidra.util.task.TaskMonitor").DUMMY
+    language = J("ghidra.program.util.DefaultLanguageService").getLanguageService().getLanguage(
+        J("ghidra.program.model.lang.LanguageID")("ARM:LE:32:v7"))
+    consumer = J("java.lang.Object")()
+    program = J("ghidra.program.database.ProgramDB")("mode-test", language,
+                                                       language.getDefaultCompilerSpec(), consumer)
+    server = None
+    try:
+        transaction = program.startTransaction("Create ARM test program")
+        address = program.getAddressFactory().getDefaultAddressSpace().getAddress(0x1000)
+        program.getMemory().createInitializedBlock("code", address, 4, J("java.lang.Byte").valueOf(0), monitor, False)
+        program.getMemory().setBytes(address, jpype.JArray(jpype.JByte)([1, 32, 112, 71]))
+        disassemble = J("ghidra.app.cmd.disassemble.DisassembleCommand")(address, None, True)
+        assert disassemble.applyTo(program, monitor)
+        before = str(program.getListing().getInstructionAt(address))
+        body = J("ghidra.program.model.address.AddressSet")(address, address.add(3))
+        program.getFunctionManager().createFunction("mode_test", address, body,
+                                                      J("ghidra.program.model.symbol.SourceType").USER_DEFINED)
+        program.endTransaction(transaction, True)
+        provider = J("com.lauriewired.ghidramcp.headless.HeadlessProgramProvider")(program)
+        server = J("com.lauriewired.ghidramcp.http.BackendHttpServer")(provider)
+        server.start(0)
+        mcp = create_server(GhidraBackend(f"http://127.0.0.1:{server.getPort()}/"))
+        result = call(mcp, "decompile_function_with_mode", address="1000", mode="thumb")
+        assert result["mode"] == "thumb" and "return 1;" in result["code"]
+        arm_result = call(mcp, "decompile_function_with_mode", address="1000", mode="arm")
+        assert arm_result["mode"] == "arm" and "return 1;" not in arm_result["code"]
+        assert str(program.getListing().getInstructionAt(address)) == before
+        assert program.getFunctionManager().getFunctionAt(address).getBody().getNumAddresses() == 4
+        with pytest.raises(BackendError, match="INVALID_PARAMETER"):
+            GhidraBackend(f"http://127.0.0.1:{server.getPort()}/").get(
+                "decompile_with_mode", address="1000", mode="unknown")
+    finally:
+        if server is not None:
+            server.stop()
+        program.release(consumer)
+
+
 def test_disassembly_stays_inside_function_body(headless):
     _, _, mcp = headless
     fns = functions(mcp)

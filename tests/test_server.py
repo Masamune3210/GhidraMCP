@@ -51,6 +51,33 @@ def test_backend_error_becomes_tool_error(fake_backend):
         asyncio.run(mcp.call_tool("decompile_function", {"name": "f"}))
 
 
+def test_alternate_decompilation_forwarding(fake_backend):
+    result = {"function": {"name": "f", "address": "1000"}, "code": "return 1;",
+              "truncated": False, "mode": "thumb"}
+    fake_backend.ok("/decompile_with_mode", result)
+    fake_backend.ok("/health", {"capabilities": ["program_target"]})
+    fake_backend.ok("/target/decompile_with_mode", result)
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    assert call(mcp, "decompile_function_with_mode", address="1000", mode="thumb") == result
+    assert fake_backend.requests[-1] == ("GET", "/decompile_with_mode", {"address": "1000", "mode": "thumb"})
+    assert call(mcp, "call_tool_for_program", program="/other", tool="decompile_function_with_mode",
+                arguments={"address": "1000", "mode": "thumb"}) == result
+    assert fake_backend.requests[-1] == ("GET", "/target/decompile_with_mode",
+                                         {"address": "1000", "mode": "thumb", "program": "/other"})
+    with pytest.raises(ToolError):
+        call(mcp, "decompile_function_with_mode", address="1000", mode="invalid")
+
+
+@pytest.mark.parametrize("code", ["UNKNOWN_ENDPOINT", "UNSUPPORTED", "OPERATION_FAILED"])
+def test_alternate_decompilation_reports_backend_errors(fake_backend, code):
+    fake_backend.fail("/decompile_with_mode", 404 if code == "UNKNOWN_ENDPOINT" else 501,
+                      code, "Alternate mode unavailable")
+    mcp = create_server(GhidraBackend(fake_backend.url))
+    with pytest.raises(ToolError, match=code):
+        call(mcp, "decompile_function_with_mode", address="1000", mode="thumb")
+    assert [request[1] for request in fake_backend.requests] == ["/decompile_with_mode"]
+
+
 def test_structured_result_is_passed_through(fake_backend):
     page = {"items": [{"name": "main", "address": "00401000"}], "offset": 0, "limit": 100,
             "total": 1, "has_more": False}
