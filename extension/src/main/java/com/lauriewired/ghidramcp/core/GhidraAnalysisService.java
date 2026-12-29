@@ -29,17 +29,21 @@ import ghidra.framework.data.OpenMode;
 import ghidra.program.database.ProgramDB;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
+import ghidra.program.model.address.AddressOverflowException;
 import ghidra.program.model.address.AddressRange;
 import ghidra.program.model.address.AddressSet;
+import ghidra.program.model.data.ArrayDataType;
 import ghidra.program.model.data.CategoryPath;
 import ghidra.program.model.data.DataType;
 import ghidra.program.model.data.DataTypeComponent;
 import ghidra.program.model.data.DataTypeConflictHandler;
 import ghidra.program.model.data.DataTypeManager;
+import ghidra.program.model.data.FunctionDefinition;
 import ghidra.program.model.data.FunctionDefinitionDataType;
 import ghidra.program.model.data.PointerDataType;
 import ghidra.program.model.data.Structure;
 import ghidra.program.model.data.StructureDataType;
+import ghidra.program.model.data.VoidDataType;
 import ghidra.program.model.lang.Language;
 import ghidra.program.model.lang.Register;
 import ghidra.program.model.listing.*;
@@ -52,6 +56,7 @@ import ghidra.program.model.pcode.HighFunctionDBUtil.ReturnCommitOption;
 import ghidra.program.model.pcode.HighSymbol;
 import ghidra.program.model.pcode.LocalSymbolMap;
 import ghidra.program.model.symbol.*;
+import ghidra.program.model.util.CodeUnitInsertionException;
 import ghidra.util.data.DataTypeParser;
 import ghidra.util.data.DataTypeParser.AllowedDataTypes;
 import ghidra.util.exception.DuplicateNameException;
@@ -664,6 +669,86 @@ public class GhidraAnalysisService {
 				throw McpException.invalidParameter("Invalid structure: " + e.getMessage());
 			}
 		});
+	}
+
+	/**
+	 * Declares data of the given type at an address, as an array of {@code count} elements when
+	 * count is not null. Existing data and stray instructions are only replaced when
+	 * {@code clearExisting} is set; instructions belonging to a function are never cleared.
+	 */
+	public DataCreated createData(Program program, String address, String typeName, Integer count,
+			boolean clearExisting) {
+		requireNonEmpty(typeName, "type");
+		if (count != null && count <= 0) {
+			throw McpException.invalidParameter("count must be positive");
+		}
+		Address addr = parseAddress(program, address);
+		return write(program, "Create data", () -> {
+			DataType type = resolveDataType(program, typeName);
+			if (count != null) {
+				int elementLength = type.getLength();
+				if (elementLength <= 0 || (long) elementLength * count > Integer.MAX_VALUE) {
+					throw McpException.invalidParameter(
+						"Cannot make an array of " + count + " x " + typeName);
+				}
+				type = new ArrayDataType(type, count, elementLength, program.getDataTypeManager());
+			}
+			if (type.getLength() == 0 || type instanceof FunctionDefinition ||
+				VoidDataType.isVoidDataType(type)) {
+				throw McpException.invalidParameter("Type cannot be declared as data: " + typeName);
+			}
+			// Dynamic types (length -1, e.g. string) are only sized when they are created.
+			int length = Math.max(type.getLength(), 1);
+			Address end;
+			try {
+				end = addr.addNoWrap(length - 1L);
+			}
+			catch (AddressOverflowException e) {
+				throw McpException.invalidParameter("Data does not fit at " + addr);
+			}
+			if (!program.getMemory().contains(addr, end)) {
+				throw McpException.invalidParameter(
+					"Range " + addr + " - " + end + " is not entirely in program memory");
+			}
+			clearForData(program, addr, end, clearExisting);
+			try {
+				Data data = program.getListing().createData(addr, type);
+				return new DataCreated(str(addr), str(data.getMaxAddress()),
+					data.getDataType().getDisplayName(), data.getLength(), data.getNumComponents());
+			}
+			catch (CodeUnitInsertionException e) {
+				throw McpException.conflict("Cannot create data at " + addr + ": " + e.getMessage());
+			}
+		});
+	}
+
+	private static void clearForData(Program program, Address start, Address end,
+			boolean clearExisting) {
+		Listing listing = program.getListing();
+		AddressSet range = new AddressSet(start, end);
+		List<Instruction> instructions = new ArrayList<>();
+		Instruction first = listing.getInstructionContaining(start);
+		if (first != null) {
+			instructions.add(first);
+		}
+		listing.getInstructions(range, true).forEach(instructions::add);
+		for (Instruction instruction : instructions) {
+			Function function =
+				program.getFunctionManager().getFunctionContaining(instruction.getMinAddress());
+			if (function != null) {
+				throw McpException.conflict("Range " + start + " - " + end +
+					" overlaps code of function " + function.getName(true));
+			}
+		}
+		if (instructions.isEmpty() && listing.getDefinedDataContaining(start) == null &&
+			!listing.getDefinedData(range, true).hasNext()) {
+			return;
+		}
+		if (!clearExisting) {
+			throw McpException.conflict("Range " + start + " - " + end +
+				" already contains data or instructions; set clear_existing to replace them");
+		}
+		listing.clearCodeUnits(start, end, false);
 	}
 
 	public Renamed renameFunctionByName(Program program, String oldName, String newName) {

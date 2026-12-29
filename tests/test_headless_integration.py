@@ -289,6 +289,39 @@ def test_create_structure_and_use_type(headless):
     assert call(mcp, "create_structure", name="McpBadItem", fields=fields)["length"] == 5
 
 
+def test_create_data_arrays_and_structures(headless):
+    import jpype
+
+    _, backend, mcp = headless
+    program = backend.test_program
+    space = program.getAddressFactory().getDefaultAddressSpace()
+    start = space.getAddress(0x10000000)
+    tx = program.startTransaction("Add scratch block")
+    try:
+        program.getMemory().createInitializedBlock(
+            "scratch", start, 0x100, jpype.JClass("java.lang.Byte").valueOf(0),
+            jpype.JClass("ghidra.util.task.TaskMonitor").DUMMY, False)
+    finally:
+        program.endTransaction(tx, True)
+
+    call(mcp, "create_structure", name="McpEntry",
+         fields=[{"name": "id", "type": "int"}, {"name": "label", "type": "char[8]"}])
+    table = call(mcp, "create_data", address="10000000", type="McpEntry", count=3)
+    assert (table["type"], table["length"], table["components"]) == ("McpEntry[3]", 36, 3)
+    assert call(mcp, "create_data", address="10000040", type="McpEntry")["components"] == 2
+    assert call(mcp, "create_data", address="10000060", type="short[4]")["length"] == 8
+
+    with pytest.raises(ToolError, match="CONFLICT"):
+        call(mcp, "create_data", address="10000004", type="int")
+    replaced = call(mcp, "create_data", address="10000000", type="int", count=2, clear_existing=True)
+    assert replaced["length"] == 8
+    for arguments in ({"type": "int", "count": 0}, {"type": "void"}, {"type": "int", "count": 1000}):
+        with pytest.raises(ToolError, match="INVALID_PARAMETER"):
+            call(mcp, "create_data", address="10000080", **arguments)
+    with pytest.raises(ToolError, match="CONFLICT"):
+        call(mcp, "create_data", address=functions(mcp)["compute"], type="int", clear_existing=True)
+
+
 def test_create_function_then_decompile(headless):
     _, backend, mcp = headless
     address = functions(mcp)["add_numbers"]

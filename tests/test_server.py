@@ -119,6 +119,17 @@ def test_creation_tools_forward_requests_and_results(fake_backend):
     assert fake_backend.requests[-1][2] == {"address": "00401000"}
 
 
+def test_create_data_forwarding(fake_backend):
+    result = {"address": "1000", "end": "100f", "type": "int[4]", "length": 16, "components": 4}
+    fake_backend.ok("/create_data", result)
+    mcp = create_server(GhidraBackend(fake_backend.url), capabilities=set())
+    assert call(mcp, "create_data", address="1000", type="int", count=4) == result
+    assert fake_backend.requests[-1] == ("POST", "/create_data",
+                                         {"address": "1000", "type": "int", "count": "4"})
+    call(mcp, "create_data", address="1000", type="Item", clear_existing=True)
+    assert fake_backend.requests[-1][2] == {"address": "1000", "type": "Item", "clear_existing": "true"}
+
+
 def test_creation_backend_errors_are_tool_errors(fake_backend):
     fake_backend.fail("/create_structure", 409, "NAME_CONFLICT", "already exists")
     mcp = create_server(GhidraBackend(fake_backend.url))

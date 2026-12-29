@@ -19,6 +19,7 @@ MCP Server + Ghidra Plugin
 
 - Decompile and analyze binaries in Ghidra
 - Create functions at specified addresses and define structure data types
+- Declare arrays, structures, and other data at specified addresses
 - Automatically rename methods and data
 - List methods, classes, imports, and exports
 
@@ -27,6 +28,12 @@ If no function is defined there, use `create_function` first; it disassembles as
 modifies the program. `create_structure` accepts ordered `name`/`type` fields, lays them out
 sequentially without automatic padding, and saves the structure in the requested data type
 category (the root category by default). Duplicate names are rejected rather than overwritten.
+Field types may be arrays or pointers (`char[16]`, `int *`).
+
+`create_data` declares data at an address: a primitive, pointer, structure, or array (pass an
+element `type` and `count`, or array syntax such as `int[4]`). It refuses to overwrite existing
+data or instructions unless `clear_existing` is true; code belonging to a function is never
+cleared. Any data item partly inside the range is cleared as a whole.
 
 `decompile_function_with_mode` tries `arm` or `thumb` decoding for an existing ARM function on
 an isolated snapshot, without modifying the open program. The entire existing function body must

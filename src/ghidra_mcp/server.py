@@ -255,8 +255,26 @@ def create_server(
     def create_structure(name: str, fields: list[dict[str, str]], category: str = "/") -> Result:
         """Create a structure in a data type category. Fields are ordered objects with 'name'
         and 'type' keys, e.g. [{"name": "count", "type": "int"}]. Types must have fixed size.
-        Fields are laid out sequentially without automatic padding."""
+        Field types may be arrays or pointers, e.g. "char[16]" or "int *".
+        Fields are laid out sequentially without automatic padding.
+        This only defines the type; use create_data to declare it at an address."""
         return post("create_structure", name=name, fields=json.dumps(fields), category=category)
+
+    @mcp.tool()
+    def create_data(
+        address: str, type: str, count: int | None = None, clear_existing: bool = False
+    ) -> Result:
+        """Declare data at an address: a primitive, pointer, structure name, or array. For an
+        array give the element type and count (type="Item", count=8), or use array syntax
+        (type="char[16]"). Fails if the range holds data or instructions unless clear_existing
+        is true, which removes them first. Function code is never cleared."""
+        return post(
+            "create_data",
+            address=address,
+            type=type,
+            count=count,
+            clear_existing="true" if clear_existing else None,
+        )
 
     @mcp.tool()
     def rename_function_by_address(function_address: str, new_name: str) -> Result:

@@ -56,6 +56,10 @@ public final class Model {
 			List<StructureField> fields) {
 	}
 
+	public record DataCreated(String address, String end, String type, int length,
+			int components) {
+	}
+
 	public record InstructionLine(String address, String bytes, String instruction,
 			String comment) {
 	}
